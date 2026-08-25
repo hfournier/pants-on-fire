@@ -1,0 +1,588 @@
+---
+// PROTOTYPE — throwaway, issue #19. Not for production.
+// Three variants of the fact-check results page, switchable via ?variant=,
+// on a new throwaway /prototype/results-page route (sub-shape B: no existing results page yet).
+// Simulates 3 independent Astro server islands resolving on a stagger (loading -> filled/unavailable)
+// via setTimeout; no live network calls, no real Providers.
+import BaseLayout from "../../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Prototype: results page"
+  description="Throwaway prototype for issue #19 — results-page states"
+>
+  <div class="mx-auto max-w-5xl p-8 pb-32 font-sans">
+    <p class="mb-1 inline-block rounded bg-yellow-100 px-2 py-1 text-xs font-semibold text-yellow-800">
+      PROTOTYPE — throwaway, not production code (issue #19)
+    </p>
+    <h1 class="mt-3 text-2xl font-bold">Fact-check results page</h1>
+    <p class="mt-2 text-sm text-gray-600">
+      Key question: how should the results page look across states — per-tab loading fallback
+      (before a Provider's server island resolves), a filled Opinion tab, an unavailable-Provider
+      placeholder, and the Author's TrustScore. All 3 Provider calls are <strong>simulated</strong>
+      with staggered timers (Groq ~1.2s, Gemini ~2.2s, Mistral ~1.8s then unavailable) — no live
+      network calls.
+    </p>
+
+    <div class="mt-6 flex flex-wrap items-center gap-3">
+      <label for="trust-select" class="text-sm font-medium">Author's TrustScore sample size:</label>
+      <select id="trust-select" class="rounded border px-2 py-1 text-sm">
+        <option value="0">0 samples (brand new author)</option>
+        <option value="2">2 samples (below the 3-sample minimum)</option>
+        <option value="14" selected>14 samples — score 62</option>
+        <option value="35">35 samples — score 91</option>
+      </select>
+      <button id="replay-btn" class="rounded border px-3 py-1.5 text-sm hover:bg-gray-50">
+        ↻ Replay loading
+      </button>
+    </div>
+
+    <div id="variant-root" class="mt-6"></div>
+  </div>
+
+  <div
+    id="switcher"
+    class="fixed bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-full bg-black px-4 py-2 text-white shadow-lg"
+  >
+    <button id="prev-variant" aria-label="Previous variant" class="px-2 text-lg leading-none"
+      >&larr;</button
+    >
+    <span id="variant-label" class="font-mono text-sm"></span>
+    <button id="next-variant" aria-label="Next variant" class="px-2 text-lg leading-none"
+      >&rarr;</button
+    >
+  </div>
+</BaseLayout>
+
+<script>
+  // ---- Domain-shaped mock data ----
+  type Verdict = "True" | "Mostly True" | "Mixed" | "Mostly False" | "False" | "Unverifiable";
+  type Tone = "neutral" | "persuasive" | "emotional" | "inflammatory" | "satirical-or-sarcastic";
+  type ProviderId = "groq" | "gemini" | "mistral";
+
+  const TOMBSTONE_TEXT =
+    "Scientists confirm that drinking coffee before noon adds 3 hours to your day. " +
+    "Studies from Oxford show a direct correlation between morning caffeine and time dilation. " +
+    "This has been peer reviewed by leading physicists worldwide.";
+
+  const AUTHOR = { name: "Jane Doe", handle: "@janedoe" };
+
+  const PROVIDER_NAMES: Record<ProviderId, string> = {
+    groq: "Groq",
+    gemini: "Google Gemini",
+    mistral: "Mistral AI",
+  };
+  const PROVIDER_ORDER: ProviderId[] = ["groq", "gemini", "mistral"];
+
+  type OpinionResult =
+    | { status: "pending" }
+    | { status: "unavailable" }
+    | {
+        status: "ok";
+        verdict: Verdict;
+        intensity: number | null;
+        tone: Tone;
+        reasoning: string;
+        quote: string;
+      };
+
+  const RESOLUTIONS: Record<ProviderId, { delay: number; result: OpinionResult }> = {
+    groq: {
+      delay: 1200,
+      result: {
+        status: "ok",
+        verdict: "False",
+        intensity: 8,
+        tone: "satirical-or-sarcastic",
+        reasoning:
+          'The post describes a physically impossible effect ("time dilation" from caffeine) in a deadpan, faux-scientific register. No credible source supports the claim.',
+        quote: "adds 3 hours to your day",
+      },
+    },
+    gemini: {
+      delay: 2200,
+      result: {
+        status: "ok",
+        verdict: "Mixed",
+        intensity: 35,
+        tone: "persuasive",
+        reasoning:
+          'Invoking "Oxford" and "leading physicists" borrows real institutional authority to support an absurd claim — a rhetorical pattern worth flagging even though the post reads as a joke.',
+        quote: "Studies from Oxford show a direct correlation",
+      },
+    },
+    mistral: {
+      delay: 1800,
+      result: { status: "unavailable" },
+    },
+  };
+
+  const TRUST_OPTIONS: Record<string, { samples: number; score: number | null }> = {
+    "0": { samples: 0, score: null },
+    "2": { samples: 2, score: null },
+    "14": { samples: 14, score: 62 },
+    "35": { samples: 35, score: 91 },
+  };
+
+  // ---- shared tiny helpers (not layout — fine to share across variants) ----
+  const VERDICT_COLOR: Record<Verdict, string> = {
+    True: "bg-green-100 text-green-800 border-green-300",
+    "Mostly True": "bg-lime-100 text-lime-800 border-lime-300",
+    Mixed: "bg-amber-100 text-amber-800 border-amber-300",
+    "Mostly False": "bg-orange-100 text-orange-800 border-orange-300",
+    False: "bg-red-100 text-red-800 border-red-300",
+    Unverifiable: "bg-gray-100 text-gray-700 border-gray-300",
+  };
+
+  function escapeHtml(s: string): string {
+    const map: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    return s.replace(/[&<>"']/g, (c) => map[c]!);
+  }
+
+  function tombstoneHtml(highlightQuote?: string): string {
+    if (!highlightQuote || !TOMBSTONE_TEXT.includes(highlightQuote)) return escapeHtml(TOMBSTONE_TEXT);
+    const idx = TOMBSTONE_TEXT.indexOf(highlightQuote);
+    const before = TOMBSTONE_TEXT.slice(0, idx);
+    const match = TOMBSTONE_TEXT.slice(idx, idx + highlightQuote.length);
+    const after = TOMBSTONE_TEXT.slice(idx + highlightQuote.length);
+    return `${escapeHtml(before)}<mark class="rounded bg-yellow-200 px-0.5">${escapeHtml(match)}</mark>${escapeHtml(after)}`;
+  }
+
+  function trustInfo(): { samples: number; score: number | null } {
+    const select = document.getElementById("trust-select") as HTMLSelectElement;
+    return TRUST_OPTIONS[select.value];
+  }
+
+  // The Embed is the Platform's own oEmbed rendering — a genuinely cross-origin iframe in
+  // production, unreadable/unmodifiable by this page's JS (see the closed "Prototype the
+  // paste-with-embed submission UI" ticket, #9, which proved this with a sandboxed iframe).
+  // Highlighting can only ever happen in the Tombstone text below it, never inside the Embed.
+  function buildEmbedIframe(): HTMLIFrameElement {
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("sandbox", "allow-scripts"); // no allow-same-origin: genuinely opaque origin
+    iframe.className = "w-full rounded-lg border";
+    iframe.style.height = "150px";
+    iframe.srcdoc = `<html><body style="margin:0;font-family:system-ui,sans-serif;padding:14px;">
+      <div style="display:flex;gap:10px;align-items:center;">
+        <div style="width:36px;height:36px;border-radius:50%;background:#ddd;"></div>
+        <div>
+          <div style="font-weight:600;font-size:14px;">${AUTHOR.name}</div>
+          <div style="color:#666;font-size:12px;">${AUTHOR.handle}</div>
+        </div>
+      </div>
+      <p style="font-size:14px;line-height:1.4;margin-top:10px;">${TOMBSTONE_TEXT}</p>
+      <div style="color:#999;font-size:11px;margin-top:10px;">Simulated Embed — a real one is a genuinely cross-origin iframe, unreadable by this page's JS.</div>
+    </body></html>`;
+    return iframe;
+  }
+
+  function embedCard(): string {
+    return `
+      <div class="rounded-xl border bg-gray-50 p-3">
+        <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Embed (Platform's oEmbed rendering)</div>
+        <div class="embed-slot"></div>
+      </div>
+    `;
+  }
+
+  function mountEmbed(container: HTMLElement) {
+    const slot = container.querySelector<HTMLElement>(".embed-slot");
+    if (slot) slot.appendChild(buildEmbedIframe());
+  }
+
+  // ---- simulation: mimics 3 independent server islands resolving on their own schedule ----
+  type SimState = Record<ProviderId, OpinionResult>;
+  type SimHandle = { state: SimState; timers: number[] };
+
+  function startSimulation(onChange: (id: ProviderId) => void): SimHandle {
+    const state: SimState = {
+      groq: { status: "pending" },
+      gemini: { status: "pending" },
+      mistral: { status: "pending" },
+    };
+    const timers: number[] = [];
+    for (const id of PROVIDER_ORDER) {
+      const t = window.setTimeout(() => {
+        state[id] = RESOLUTIONS[id].result;
+        onChange(id);
+      }, RESOLUTIONS[id].delay);
+      timers.push(t);
+    }
+    return { state, timers };
+  }
+
+  function stopSimulation(handle: SimHandle) {
+    handle.timers.forEach((t) => clearTimeout(t));
+  }
+
+  type VariantHandle = { cleanup: () => void; redraw: () => void };
+
+  // ================= VARIANT A: Verdict Dashboard =================
+  // Tabs above a stat-card panel; the active tab's Supporting Quote stays highlighted
+  // persistently in the Tombstone text alongside it.
+  function renderVariantA(root: HTMLElement): VariantHandle {
+    let active: ProviderId = "groq";
+    let sourceTab: "tombstone" | "embed" = "tombstone";
+    const sim = startSimulation(() => draw());
+
+    // Embed and Tombstone text share one tabbed slot instead of two stacked cards, to save
+    // vertical space — defaults to Tombstone since that's where the Supporting Quote highlight
+    // lives; Embed is one click away for the reader's visual cross-check.
+    function sourceTabsHtml(): string {
+      const opt = (key: typeof sourceTab, label: string) =>
+        `<button data-source-tab="${key}" class="rounded-md px-2.5 py-1 text-xs font-medium ${sourceTab === key ? "bg-white shadow-sm" : "text-gray-500 hover:text-gray-700"}">${label}</button>`;
+      return `<div class="inline-flex rounded-lg border bg-gray-50 p-0.5">${opt("tombstone", "Tombstone text")}${opt("embed", "Embed")}</div>`;
+    }
+
+    function tombstoneCard(quote?: string): string {
+      return `<div class="rounded-xl border bg-white p-3"><p class="text-sm leading-relaxed">${tombstoneHtml(quote)}</p></div>`;
+    }
+
+    function embedCardCompact(): string {
+      return `<div class="rounded-xl border bg-gray-50 p-3"><div class="embed-slot"></div></div>`;
+    }
+
+    function trustBlock(): string {
+      const { samples, score } = trustInfo();
+      const shown = samples >= 3;
+      return `
+        <div class="mt-3 rounded-lg border bg-white p-3">
+          <span class="text-sm font-semibold">${AUTHOR.name}</span>
+          <span class="text-sm text-gray-400"> ${AUTHOR.handle}</span>
+          ${
+            shown
+              ? `<div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-gray-200">
+                  <div class="h-full bg-gray-700" style="width:${score}%"></div>
+                </div>
+                <div class="mt-1 text-xs font-medium text-gray-700">TrustScore ${score}/100 · ${samples} fact-checks</div>`
+              : `<div class="mt-2 text-xs italic text-gray-400">Not enough fact-checks yet (${samples}/3 minimum)</div>`
+          }
+        </div>
+      `;
+    }
+
+    function opinionPanel(id: ProviderId): string {
+      const r = sim.state[id];
+      if (r.status === "pending") {
+        return `
+          <div class="animate-pulse space-y-3">
+            <div class="h-8 w-32 rounded-full bg-gray-200"></div>
+            <div class="h-2 w-full rounded bg-gray-200"></div>
+            <div class="h-4 w-20 rounded bg-gray-200"></div>
+            <div class="h-16 w-full rounded bg-gray-100"></div>
+          </div>
+          <p class="mt-2 text-xs text-gray-400">${PROVIDER_NAMES[id]} is fact-checking…</p>
+        `;
+      }
+      if (r.status === "unavailable") {
+        return `
+          <div class="rounded-lg border border-dashed border-gray-300 bg-gray-50 p-4 text-center">
+            <div class="text-2xl">⚠️</div>
+            <p class="mt-1 text-sm font-medium text-gray-600">${PROVIDER_NAMES[id]} unavailable for this check</p>
+            <p class="mt-1 text-xs text-gray-400">Panel membership stays fixed — this Provider will try again on the next Refresh.</p>
+          </div>
+        `;
+      }
+      return `
+        <div class="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-semibold ${VERDICT_COLOR[r.verdict]}">
+          ${r.verdict}${r.intensity !== null ? ` · ${r.intensity}/100` : ""}
+        </div>
+        ${
+          r.intensity !== null
+            ? `<div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-gray-200">
+                <div class="h-full bg-gray-700" style="width:${r.intensity}%"></div>
+              </div>`
+            : ""
+        }
+        <div class="mt-3 inline-block rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">Tone: ${r.tone}</div>
+        <p class="mt-3 text-sm leading-relaxed text-gray-700">${escapeHtml(r.reasoning)}</p>
+        <p class="mt-2 text-xs text-gray-400">Supporting quote highlighted in the post text ←</p>
+      `;
+    }
+
+    function tabsHtml(): string {
+      return PROVIDER_ORDER.map((id) => {
+        const r = sim.state[id];
+        const dim = r.status === "unavailable" ? "opacity-50" : "";
+        const isActive = id === active;
+        const marker = r.status === "pending" ? " ⋯" : r.status === "unavailable" ? " ⚠" : "";
+        return `<button data-tab="${id}" class="rounded-t-lg border-b-2 px-3 py-2 text-sm font-medium ${dim} ${isActive ? "border-black text-black" : "border-transparent text-gray-400 hover:text-gray-600"}">${PROVIDER_NAMES[id]}${marker}</button>`;
+      }).join("");
+    }
+
+    function draw() {
+      const activeResult = sim.state[active];
+      const quote = activeResult.status === "ok" ? activeResult.quote : undefined;
+      root.innerHTML = `
+        <div class="grid gap-6 md:grid-cols-2">
+          <div>
+            ${sourceTabsHtml()}
+            <div class="mt-2">${sourceTab === "embed" ? embedCardCompact() : tombstoneCard(quote)}</div>
+            ${trustBlock()}
+          </div>
+          <div>
+            <div class="flex border-b">${tabsHtml()}</div>
+            <div class="mt-4">${opinionPanel(active)}</div>
+          </div>
+        </div>
+      `;
+      if (sourceTab === "embed") mountEmbed(root);
+      root.querySelectorAll<HTMLButtonElement>("[data-source-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          sourceTab = btn.dataset.sourceTab as "tombstone" | "embed";
+          draw();
+        });
+      });
+      root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          active = btn.dataset.tab as ProviderId;
+          draw();
+        });
+      });
+    }
+
+    draw();
+    return { cleanup: () => stopSimulation(sim), redraw: draw };
+  }
+
+  // ================= VARIANT B: Narrative Transcript =================
+  // Small segmented control instead of a tab strip; Opinion reads as flowing prose with the
+  // Supporting Quote embedded inline as a blockquote — no live cross-highlight in the Tombstone.
+  function renderVariantB(root: HTMLElement): VariantHandle {
+    let active: ProviderId = "groq";
+    const sim = startSimulation(() => draw());
+
+    function leftColumn(): string {
+      return `
+        ${embedCard()}
+        <div class="mt-3 rounded-xl border bg-white p-4">
+          <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Tombstone text (this site's stored copy)</div>
+          <p class="font-serif text-[15px] leading-relaxed text-gray-800">${escapeHtml(TOMBSTONE_TEXT)}</p>
+        </div>
+        <div class="mt-3 rounded-xl border bg-gray-50 p-3 text-sm">
+          ${trustSentence()}
+        </div>
+      `;
+    }
+
+    function trustSentence(): string {
+      const { samples, score } = trustInfo();
+      if (samples < 3) return `<span class="italic text-gray-400">${AUTHOR.name} doesn't have enough fact-check history yet (${samples}/3 minimum).</span>`;
+      return `<span class="text-gray-700">${AUTHOR.name}'s TrustScore is <strong>${score}/100</strong> across ${samples} fact-checks.</span>`;
+    }
+
+    function segmented(): string {
+      return PROVIDER_ORDER.map((id) => {
+        const r = sim.state[id];
+        const isActive = id === active;
+        const marker = r.status === "pending" ? "…" : r.status === "unavailable" ? "✕" : "";
+        return `<button data-tab="${id}" class="rounded-full px-3 py-1 text-xs font-medium ${isActive ? "bg-black text-white" : "bg-gray-100 text-gray-500 hover:bg-gray-200"}">${PROVIDER_NAMES[id]}${marker ? ` ${marker}` : ""}</button>`;
+      }).join(" ");
+    }
+
+    function body(id: ProviderId): string {
+      const r = sim.state[id];
+      if (r.status === "pending") {
+        return `
+          <div class="flex items-center gap-2 text-sm text-gray-400">
+            <span class="inline-block h-3 w-3 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600"></span>
+            ${PROVIDER_NAMES[id]} is reading the post…
+          </div>
+          <div class="mt-3 h-3 w-5/6 animate-pulse rounded bg-gray-100"></div>
+          <div class="mt-2 h-3 w-2/3 animate-pulse rounded bg-gray-100"></div>
+        `;
+      }
+      if (r.status === "unavailable") {
+        return `<p class="text-sm italic text-gray-400">${PROVIDER_NAMES[id]} did not return a result for this fact-check.</p>`;
+      }
+      return `
+        <p class="text-xs font-medium uppercase tracking-wide text-gray-400">Verdict: ${r.verdict} · Tone: ${r.tone}</p>
+        <p class="mt-2 font-serif text-[15px] leading-relaxed text-gray-800">
+          ${escapeHtml(r.reasoning)}
+        </p>
+        <blockquote class="mt-3 border-l-2 border-gray-300 pl-3 text-sm italic text-gray-500">"${escapeHtml(r.quote)}"</blockquote>
+      `;
+    }
+
+    function draw() {
+      root.innerHTML = `
+        <div class="grid gap-6 md:grid-cols-2">
+          <div>${leftColumn()}</div>
+          <div>
+            <div class="flex gap-2">${segmented()}</div>
+            <div class="mt-4">${body(active)}</div>
+          </div>
+        </div>
+      `;
+      mountEmbed(root);
+      root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          active = btn.dataset.tab as ProviderId;
+          draw();
+        });
+      });
+    }
+
+    draw();
+    return { cleanup: () => stopSimulation(sim), redraw: draw };
+  }
+
+  // ================= VARIANT C: Compact Inspector =================
+  // Dense row-per-Provider list (stable row height whether pending/ok/unavailable); selecting a
+  // row shows a definition-list detail panel with a "jump to text" link that flashes the quote
+  // in the Tombstone panel rather than keeping it permanently highlighted.
+  function renderVariantC(root: HTMLElement): VariantHandle {
+    let active: ProviderId = "groq";
+    const sim = startSimulation(() => draw());
+    let flashTimer: number | undefined;
+
+    function leftColumn(): string {
+      return `
+        ${embedCard()}
+        <div class="mt-3 rounded-xl border bg-white p-3">
+          <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-400">Tombstone text (this site's stored copy)</div>
+          <p id="tombstone-text" class="text-sm leading-relaxed">${tombstoneHtml()}</p>
+        </div>
+        ${trustChip()}
+      `;
+    }
+
+    function trustChip(): string {
+      const { samples, score } = trustInfo();
+      if (samples < 3) {
+        return `<div class="mt-3 inline-block rounded-full bg-gray-200 px-2 py-0.5 text-xs text-gray-500">New author (${samples}/3 fact-checks)</div>`;
+      }
+      const intensity = score! >= 70 ? "bg-green-100 text-green-800" : score! >= 40 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
+      return `<div class="mt-3 inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${intensity}" title="${samples} fact-checks">TrustScore ${score}</div>`;
+    }
+
+    function rows(): string {
+      return PROVIDER_ORDER.map((id) => {
+        const r = sim.state[id];
+        const isActive = id === active;
+        let statusHtml = "";
+        if (r.status === "pending") {
+          statusHtml = `<span class="inline-flex items-center gap-1 text-gray-400"><span class="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600"></span>waiting…</span>`;
+        } else if (r.status === "unavailable") {
+          statusHtml = `<span class="text-gray-400">unavailable</span>`;
+        } else {
+          statusHtml = `<span class="inline-block rounded border px-1.5 py-0.5 text-xs font-semibold ${VERDICT_COLOR[r.verdict]}">${r.verdict}</span>`;
+        }
+        return `
+          <button data-tab="${id}" class="flex w-full items-center justify-between border-b px-3 py-2.5 text-left text-sm ${isActive ? "bg-gray-100" : "hover:bg-gray-50"}">
+            <span class="font-medium">${PROVIDER_NAMES[id]}</span>
+            ${statusHtml}
+          </button>
+        `;
+      }).join("");
+    }
+
+    function detail(id: ProviderId): string {
+      const r = sim.state[id];
+      if (r.status === "pending") return `<p class="text-sm text-gray-400">Waiting on ${PROVIDER_NAMES[id]}…</p>`;
+      if (r.status === "unavailable")
+        return `<p class="text-sm text-gray-400">${PROVIDER_NAMES[id]} unavailable — no Opinion for this fact-check.</p>`;
+      return `
+        <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+          <dt class="text-gray-400">Verdict</dt><dd class="font-medium">${r.verdict}${r.intensity !== null ? ` (${r.intensity}/100)` : ""}</dd>
+          <dt class="text-gray-400">Tone</dt><dd>${r.tone}</dd>
+        </dl>
+        <p class="mt-3 text-sm leading-relaxed text-gray-700">${escapeHtml(r.reasoning)}</p>
+        <div class="mt-3 rounded border bg-gray-50 p-2 text-xs">
+          <span class="text-gray-500">"${escapeHtml(r.quote)}"</span>
+          <button id="jump-quote" data-quote="${escapeHtml(r.quote)}" class="ml-2 font-medium text-blue-600 hover:underline">Jump to text ↴</button>
+        </div>
+      `;
+    }
+
+    function draw() {
+      root.innerHTML = `
+        <div class="grid gap-6 md:grid-cols-2">
+          <div>${leftColumn()}</div>
+          <div class="overflow-hidden rounded-lg border">
+            <div>${rows()}</div>
+            <div class="border-t p-4">${detail(active)}</div>
+          </div>
+        </div>
+      `;
+      mountEmbed(root);
+      root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          active = btn.dataset.tab as ProviderId;
+          draw();
+        });
+      });
+      const jumpBtn = root.querySelector<HTMLButtonElement>("#jump-quote");
+      if (jumpBtn) {
+        jumpBtn.addEventListener("click", () => {
+          const quote = jumpBtn.dataset.quote!;
+          const p = root.querySelector<HTMLElement>("#tombstone-text");
+          if (!p) return;
+          p.innerHTML = tombstoneHtml(quote);
+          p.scrollIntoView({ behavior: "smooth", block: "center" });
+          if (flashTimer) clearTimeout(flashTimer);
+          flashTimer = window.setTimeout(() => {
+            p.innerHTML = tombstoneHtml();
+          }, 2000);
+        });
+      }
+    }
+
+    draw();
+    return {
+      cleanup: () => {
+        stopSimulation(sim);
+        if (flashTimer) clearTimeout(flashTimer);
+      },
+      redraw: draw,
+    };
+  }
+
+  // ---- wiring ----
+  const VARIANTS: Record<string, { name: string; render: (root: HTMLElement) => VariantHandle }> = {
+    A: { name: "Verdict dashboard", render: renderVariantA },
+    B: { name: "Narrative transcript", render: renderVariantB },
+    C: { name: "Compact inspector", render: renderVariantC },
+  };
+  const ORDER = ["A", "B", "C"];
+
+  const root = document.getElementById("variant-root")!;
+  const label = document.getElementById("variant-label")!;
+  const trustSelect = document.getElementById("trust-select") as HTMLSelectElement;
+  const replayBtn = document.getElementById("replay-btn")!;
+  const params = new URLSearchParams(location.search);
+  let current = ORDER.includes(params.get("variant") ?? "") ? params.get("variant")! : "A";
+  let handle: VariantHandle | null = null;
+
+  function renderCurrent() {
+    if (handle) handle.cleanup();
+    handle = VARIANTS[current].render(root);
+    label.textContent = `${current} (${VARIANTS[current].name})`;
+    const url = new URL(location.href);
+    url.searchParams.set("variant", current);
+    history.replaceState(null, "", url);
+  }
+
+  function cycle(delta: number) {
+    const idx = ORDER.indexOf(current);
+    current = ORDER[(idx + delta + ORDER.length) % ORDER.length];
+    renderCurrent();
+  }
+
+  document.getElementById("prev-variant")!.addEventListener("click", () => cycle(-1));
+  document.getElementById("next-variant")!.addEventListener("click", () => cycle(1));
+  trustSelect.addEventListener("change", () => handle?.redraw());
+  replayBtn.addEventListener("click", () => renderCurrent());
+  document.addEventListener("keydown", (e) => {
+    const active = document.activeElement;
+    const isTyping =
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement ||
+      (active instanceof HTMLElement && active.isContentEditable);
+    if (isTyping) return;
+    if (e.key === "ArrowLeft") cycle(-1);
+    if (e.key === "ArrowRight") cycle(1);
+  });
+
+  renderCurrent();
+</script>
