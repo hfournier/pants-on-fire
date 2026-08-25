@@ -1,0 +1,14 @@
+---
+import "../styles/global.css";
+import BaseHead from "../components/BaseHead.astro";
+---
+
+<html lang="en">
+  <BaseHead title="Astro" description="Astro description">
+    <slot name="head" slot="head" />
+  </BaseHead>
+
+  <body>
+    <slot />
+  </body>
+</html>
