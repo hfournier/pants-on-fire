@@ -1,0 +1,263 @@
+---
+// PROTOTYPE — throwaway, issue #9. Not for production.
+// Three variants of the paste-with-embed submission interaction, switchable via ?variant=,
+// on a new throwaway /prototype/submission-ui route (sub-shape B: no existing page to host this).
+// Mocked oEmbed data for X/Twitter and Truth Social — no live network calls, no widget scripts.
+import BaseLayout from "../../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Prototype: submission UI"
+  description="Throwaway prototype for issue #9 — paste-with-embed interaction"
+>
+  <div class="mx-auto max-w-3xl p-8 pb-32 font-sans">
+    <p class="mb-1 inline-block rounded bg-yellow-100 px-2 py-1 text-xs font-semibold text-yellow-800">
+      PROTOTYPE — throwaway, not production code (issue #9)
+    </p>
+    <h1 class="mt-3 text-2xl font-bold">Paste-with-embed submission</h1>
+    <p class="mt-2 text-sm text-gray-600">
+      Key question: is the pasted text meaningfully "pre-selectable" from the Embed? oEmbed
+      returns same-origin HTML that a platform's widget script (<code>widgets.js</code> /
+      <code>embed.js</code>) later enhances into an unreadable cross-origin iframe. Three
+      variants below react to that trade-off. All oEmbed data is <strong>mocked</strong>; the
+      "enhanced embed" is simulated with a sandboxed iframe that is genuinely unreadable by this
+      page's JS, the same way a real cross-origin widget iframe would be.
+    </p>
+
+    <div class="mt-6 flex items-center gap-2">
+      <label for="platform-select" class="text-sm font-medium">Sample post:</label>
+      <select id="platform-select" class="rounded border px-2 py-1 text-sm">
+        <option value="x">X/Twitter sample</option>
+        <option value="truthsocial">Truth Social sample</option>
+      </select>
+    </div>
+
+    <div id="variant-root" class="mt-6"></div>
+  </div>
+
+  <div
+    id="switcher"
+    class="fixed bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-full bg-black px-4 py-2 text-white shadow-lg"
+  >
+    <button id="prev-variant" aria-label="Previous variant" class="px-2 text-lg leading-none"
+      >&larr;</button
+    >
+    <span id="variant-label" class="font-mono text-sm"></span>
+    <button id="next-variant" aria-label="Next variant" class="px-2 text-lg leading-none"
+      >&rarr;</button
+    >
+  </div>
+</BaseLayout>
+
+<script>
+  type Sample = {
+    platform: string;
+    authorName: string;
+    authorHandle: string;
+    postUrl: string;
+    html: string;
+  };
+
+  const SAMPLES: Record<string, Sample> = {
+    x: {
+      platform: "X/Twitter",
+      authorName: "Jane Doe",
+      authorHandle: "@janedoe",
+      postUrl: "https://x.com/janedoe/status/1234567890123456789",
+      html: `<blockquote class="twitter-tweet"><p lang="en" dir="ltr">Scientists confirm that drinking coffee before noon adds 3 hours to your day. Wild stuff.</p>&mdash; Jane Doe (@janedoe) <a href="https://twitter.com/janedoe/status/1234567890123456789">March 1, 2024</a></blockquote>`,
+    },
+    truthsocial: {
+      platform: "Truth Social",
+      authorName: "John Smith",
+      authorHandle: "@johnsmith",
+      postUrl: "https://truthsocial.com/@johnsmith/posts/987654321",
+      html: `<blockquote class="truthsocial-embed" data-embed-id="987654321"><p>They said the moon landing was fake. I said the MOON is fake. Who's laughing now.</p><footer>&mdash; John Smith (@johnsmith)</footer></blockquote>`,
+    },
+  };
+
+  function extractText(html: string): string {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const p = doc.querySelector("p");
+    return (p ? p.textContent : doc.body.textContent || "")?.trim() ?? "";
+  }
+
+  function buildFakeEnhancedEmbed(sample: Sample): HTMLIFrameElement {
+    const iframe = document.createElement("iframe");
+    // No "allow-same-origin" -> this iframe genuinely has an opaque origin, exactly like a
+    // real cross-origin widgets.js/embed.js iframe. contentDocument access below will fail
+    // for real, not just as a simulated message.
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.className = "w-full rounded-xl border shadow-sm";
+    iframe.style.height = "230px";
+    iframe.srcdoc = `<html><body style="margin:0;font-family:system-ui,sans-serif;padding:16px;">
+      <div style="display:flex;gap:10px;align-items:center;">
+        <div style="width:40px;height:40px;border-radius:50%;background:#ddd;"></div>
+        <div>
+          <div style="font-weight:600;">${sample.authorName}</div>
+          <div style="color:#666;font-size:13px;">${sample.authorHandle}</div>
+        </div>
+      </div>
+      <p style="font-size:16px;line-height:1.4;margin-top:12px;">${extractText(sample.html)}</p>
+      <div style="color:#999;font-size:12px;margin-top:12px;">Simulated ${sample.platform} embed &mdash; a real widget script produces a genuinely cross-origin iframe like this one.</div>
+    </body></html>`;
+    return iframe;
+  }
+
+  function paneShell(title: string, note: string): {
+    root: HTMLDivElement;
+    embedSlot: HTMLDivElement;
+    textareaWrap: HTMLDivElement;
+  } {
+    const root = document.createElement("div");
+    root.className = "grid gap-6 md:grid-cols-2";
+    root.innerHTML = `
+      <div>
+        <h2 class="text-sm font-semibold text-gray-700">${title}</h2>
+        <p class="mt-1 text-xs text-gray-500">${note}</p>
+        <div class="embed-slot mt-3"></div>
+      </div>
+      <div>
+        <h2 class="text-sm font-semibold text-gray-700">Pasted text (what gets stored as the Tombstone)</h2>
+        <div class="textarea-wrap mt-3"></div>
+      </div>
+    `;
+    return {
+      root,
+      embedSlot: root.querySelector(".embed-slot") as HTMLDivElement,
+      textareaWrap: root.querySelector(".textarea-wrap") as HTMLDivElement,
+    };
+  }
+
+  function makeTextarea(prefill = ""): HTMLTextAreaElement {
+    const ta = document.createElement("textarea");
+    ta.className = "h-40 w-full rounded-lg border p-3 text-sm";
+    ta.placeholder = "Paste the post's text here…";
+    ta.value = prefill;
+    return ta;
+  }
+
+  function renderVariantA(container: HTMLElement, sample: Sample) {
+    const { root, embedSlot, textareaWrap } = paneShell(
+      "A — Raw blockquote (unenhanced)",
+      "No widget script loaded. Ugly, but same-origin: this page's JS can read it directly.",
+    );
+    const blockquoteHost = document.createElement("div");
+    blockquoteHost.className = "rounded-lg border bg-gray-50 p-4 text-sm";
+    blockquoteHost.innerHTML = sample.html;
+    embedSlot.appendChild(blockquoteHost);
+
+    const ta = makeTextarea();
+    const btn = document.createElement("button");
+    btn.textContent = "Use this text →";
+    btn.className = "mt-2 rounded bg-black px-3 py-1.5 text-sm text-white";
+    btn.addEventListener("click", () => {
+      ta.value = blockquoteHost.textContent?.trim() ?? "";
+    });
+    textareaWrap.appendChild(ta);
+    textareaWrap.appendChild(btn);
+
+    container.appendChild(root);
+  }
+
+  function renderVariantB(container: HTMLElement, sample: Sample) {
+    const { root, embedSlot, textareaWrap } = paneShell(
+      "B — Enhanced embed, manual copy",
+      "Simulates the real widgets.js/embed.js result: pretty, but a genuinely unreadable cross-origin iframe.",
+    );
+    const iframe = buildFakeEnhancedEmbed(sample);
+    embedSlot.appendChild(iframe);
+
+    const instructions = document.createElement("p");
+    instructions.className = "mb-2 text-xs text-gray-500";
+    instructions.textContent = "Select the text above and copy it, then paste it below.";
+    const ta = makeTextarea();
+    const tryBtn = document.createElement("button");
+    tryBtn.textContent = "Try auto-fill anyway (should fail)";
+    tryBtn.className = "mt-2 rounded border px-3 py-1.5 text-sm";
+    const resultEl = document.createElement("p");
+    resultEl.className = "mt-2 text-xs";
+    tryBtn.addEventListener("click", () => {
+      try {
+        const doc = iframe.contentDocument;
+        if (!doc) throw new Error("contentDocument is null — cross-origin frame, unreadable by design");
+        resultEl.textContent = "Unexpectedly read: " + doc.body.textContent;
+        resultEl.className = "mt-2 text-xs text-red-600";
+      } catch (err) {
+        resultEl.textContent = "Failed, as expected: " + (err as Error).message;
+        resultEl.className = "mt-2 text-xs text-gray-500";
+      }
+    });
+    textareaWrap.appendChild(instructions);
+    textareaWrap.appendChild(ta);
+    textareaWrap.appendChild(tryBtn);
+    textareaWrap.appendChild(resultEl);
+
+    container.appendChild(root);
+  }
+
+  function renderVariantC(container: HTMLElement, sample: Sample) {
+    const { root, embedSlot, textareaWrap } = paneShell(
+      "C — Auto-filled from the oEmbed payload + pretty embed",
+      "Text is parsed from the raw oEmbed html string we already have (before any enhancement) — the visual embed can still become an unreadable iframe, it doesn't matter.",
+    );
+    const iframe = buildFakeEnhancedEmbed(sample);
+    embedSlot.appendChild(iframe);
+
+    const note = document.createElement("p");
+    note.className = "mb-2 text-xs text-gray-500";
+    note.textContent = "Pre-filled automatically. Visitor reviews/edits, doesn't copy-paste.";
+    const ta = makeTextarea(extractText(sample.html));
+    textareaWrap.appendChild(note);
+    textareaWrap.appendChild(ta);
+
+    container.appendChild(root);
+  }
+
+  const VARIANTS: Record<string, { name: string; render: (c: HTMLElement, s: Sample) => void }> = {
+    A: { name: "Raw blockquote", render: renderVariantA },
+    B: { name: "Enhanced, manual copy", render: renderVariantB },
+    C: { name: "Auto-fill from payload", render: renderVariantC },
+  };
+  const ORDER = ["A", "B", "C"];
+
+  const root = document.getElementById("variant-root")!;
+  const platformSelect = document.getElementById("platform-select") as HTMLSelectElement;
+  const label = document.getElementById("variant-label")!;
+  const params = new URLSearchParams(location.search);
+  let current = ORDER.includes(params.get("variant") ?? "") ? params.get("variant")! : "A";
+
+  function currentSample(): Sample {
+    return SAMPLES[platformSelect.value];
+  }
+
+  function renderCurrent() {
+    root.innerHTML = "";
+    VARIANTS[current].render(root, currentSample());
+    label.textContent = `${current} (${VARIANTS[current].name})`;
+    const url = new URL(location.href);
+    url.searchParams.set("variant", current);
+    history.replaceState(null, "", url);
+  }
+
+  function cycle(delta: number) {
+    const idx = ORDER.indexOf(current);
+    current = ORDER[(idx + delta + ORDER.length) % ORDER.length];
+    renderCurrent();
+  }
+
+  document.getElementById("prev-variant")!.addEventListener("click", () => cycle(-1));
+  document.getElementById("next-variant")!.addEventListener("click", () => cycle(1));
+  platformSelect.addEventListener("change", renderCurrent);
+  document.addEventListener("keydown", (e) => {
+    const active = document.activeElement;
+    const isTyping =
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement ||
+      (active instanceof HTMLElement && active.isContentEditable);
+    if (isTyping) return;
+    if (e.key === "ArrowLeft") cycle(-1);
+    if (e.key === "ArrowRight") cycle(1);
+  });
+
+  renderCurrent();
+</script>
