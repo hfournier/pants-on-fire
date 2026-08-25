@@ -1,6 +1,6 @@
 # Pants on Fire
 
-An AI-powered fact-checking site: given a URL to a social media post and its pasted-in text, it runs the post through a panel of AI providers to judge its truthfulness and other qualities, tracking results over time per post and per author.
+An AI-powered fact-checking site: given a URL to a social media post, it runs the post's text through a panel of AI providers to judge its truthfulness and other qualities, tracking results over time per post and per author.
 
 ## Language
 
@@ -13,11 +13,11 @@ The social network a Post originates from (X/Twitter, Truth Social). Determines 
 _Avoid_: Source, network
 
 **Tombstone**:
-The record of a Post's content, paired with its Embed for visual cross-check. The Tombstone's text is supplied by whichever visitor first submits the Post's URL — pasted by hand, not fetched server-side — since neither Platform can be fetched or scraped without violating its API terms or ToS (see the closed X/Twitter and Truth Social fetching-research tickets). Immutable once the first submission creates it; a Refresh replaces it with a freshly pasted version rather than fetching an update.
+The record of a Post's content, paired with its Embed for visual cross-check. The Tombstone's text is auto-populated for whichever visitor first submits the Post's URL, extracted from the same oEmbed payload used to build the Embed, then reviewed and optionally edited by that visitor before it's saved — not a separate server-side fetch or scrape of the Post, which remains prohibited by both Platforms' terms (see the closed X/Twitter and Truth Social fetching-research tickets). Because the text starts out identical to the Embed's source data, the Embed's role as a visual cross-check is to catch the visitor's edit diverging from the original, not to catch a mistyped manual paste. Immutable once the first submission creates it; a Refresh re-extracts and re-fills a fresh version rather than fetching an update. See the closed "Prototype the paste-with-embed submission UI" ticket (#9).
 _Avoid_: Snapshot, capture (as a noun), metadata (too generic — Tombstone is the specific record)
 
 **Embed**:
-The Platform's own rendering of a Post, retrieved via its oEmbed endpoint (keyless, unauthenticated, and — unlike fetching the Post's text — permitted by both Platforms' terms). Shown alongside the Tombstone's pasted text so a reader can visually check the two match; the site performs no automated match verification. Also the source of whatever Author identity fields (name, handle, profile URL) the Platform's oEmbed response exposes.
+The Platform's own rendering of a Post, retrieved via its oEmbed endpoint (keyless, unauthenticated, and — unlike fetching the Post's full content via API or scraping — permitted by both Platforms' terms). The same oEmbed payload is also the source of the Tombstone's auto-filled text (see Tombstone) and of whatever Author identity fields (name, handle, profile URL) the Platform's oEmbed response exposes. Shown alongside the Tombstone's text so a reader can visually check a visitor's edits didn't diverge from the source; the site performs no automated match verification.
 _Avoid_: Widget, iframe (implementation detail of how an Embed is rendered)
 
 **Author**:
@@ -49,7 +49,7 @@ A verbatim span from a Post's Tombstone text, required as part of an Opinion's r
 _Avoid_: Citation (implies an external source; none exist here), evidence
 
 **Rubric**:
-The shared set of instructions every Provider is given to form an Opinion, so Opinions stay comparable across Providers instead of each one grading on its own scale. Fixes the Verdict/Tone/reasoning schema each Provider must return via its own structured-output mechanism, and forbids any Provider from using live web search or grounding — every Opinion is formed from the Provider's training knowledge plus the pasted Tombstone text alone. Authored as a version-controlled file in this repo, changed via normal PR/code review — no admin UI or DB-editable version for v1. Exactly one Rubric is in force at a time; every Opinion records which version produced it, so historical FactChecks stay interpretable if the Rubric changes later. See the closed "Design the shared Rubric all Providers use to form an Opinion" ticket (#6).
+The shared set of instructions every Provider is given to form an Opinion, so Opinions stay comparable across Providers instead of each one grading on its own scale. Fixes the Verdict/Tone/reasoning schema each Provider must return via its own structured-output mechanism, and forbids any Provider from using live web search or grounding — every Opinion is formed from the Provider's training knowledge plus the Tombstone text alone. Authored as a version-controlled file in this repo, changed via normal PR/code review — no admin UI or DB-editable version for v1. Exactly one Rubric is in force at a time; every Opinion records which version produced it, so historical FactChecks stay interpretable if the Rubric changes later. See the closed "Design the shared Rubric all Providers use to form an Opinion" ticket (#6).
 _Avoid_: Prompt (Prompt is the implementation detail; Rubric is the durable domain concept the prompt encodes)
 
 **FactCheck**:
@@ -57,10 +57,10 @@ One run of the Panel against a Post: the full set of Opinions gathered together 
 _Avoid_: Analysis, review, check (as a noun on its own)
 
 **Refresh**:
-A user-triggered request to paste the Post's text again and run a new FactCheck against it, rather than serving the Cache. Adds a new FactCheck to the Post's history and replaces the Tombstone's text with the fresh paste; the "current" FactCheck is simply the most recent one.
+A user-triggered request to re-extract the Post's text and run a new FactCheck against it, rather than serving the Cache. Adds a new FactCheck to the Post's history and replaces the Tombstone's text with the fresh extraction; the "current" FactCheck is simply the most recent one.
 
 **Cache**:
-The stored, rendered results page for a Post, served on any request for a URL that already has one instead of prompting for a paste again. Keyed by the Post's URL alone: whichever visitor's paste created the Tombstone is what every later visitor sees, until a Refresh replaces it. Distinct from the Author Index — the Cache holds a Post's full results; the index holds only what TrustScore aggregation needs.
+The stored, rendered results page for a Post, served on any request for a URL that already has one instead of extracting the text again. Keyed by the Post's URL alone: whichever visitor's submission created the Tombstone is what every later visitor sees, until a Refresh replaces it. Distinct from the Author Index — the Cache holds a Post's full results; the index holds only what TrustScore aggregation needs.
 _Avoid_: Store, database (the Cache is not a queryable relational store — see the Author Index)
 
 **TrustScore**:

@@ -8,6 +8,10 @@ astro dev --background
 
 Manage the background server with `astro dev stop`, `astro dev status`, and `astro dev logs`.
 
+Rules:
+- Use Tailwind classes, only resort to CSS when something is too complex or unsupported in Tailwind
+- No React
+
 ## Documentation
 
 Full documentation: https://docs.astro.build
