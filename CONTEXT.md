@@ -21,7 +21,7 @@ The Platform's own rendering of a Post, retrieved via its oEmbed endpoint (keyle
 _Avoid_: Widget, iframe (implementation detail of how an Embed is rendered)
 
 **Author**:
-The account that published a Post on its Platform, identified by whatever the Platform's Embed exposes (a stable numeric ID where available, otherwise the handle). Tracked as an entity in its own right, separate from any single Post's cached page, so a TrustScore can accumulate across every Post attributed to them.
+The account that published a Post on its Platform, identified by their Platform handle — neither X/Twitter's nor Truth Social's Embed exposes a stable numeric ID, only a display name and a handle-embedded profile URL, confirmed identical on both. A handle change therefore splits an Author's history; a Platform added later may expose a stable ID and would be handled per-Platform if so. Tracked as an entity in its own right, separate from any single Post's cached page, so a TrustScore can accumulate across every Post attributed to them.
 _Avoid_: User, poster (User is reserved for this site's own visitors, a different concept)
 
 **Panel**:
@@ -29,19 +29,27 @@ The set of AI Providers consulted to fact-check a given Post. Exists so no singl
 _Avoid_: Ensemble, committee
 
 **Provider**:
-A single AI service capable of producing an Opinion on a Post (e.g. Anthropic, OpenAI, xAI). New Providers can join the Panel without redesigning how a FactCheck works.
+A single AI service capable of producing an Opinion on a Post. The v1 Panel runs entirely on providers with an ongoing free API tier (Groq, Google Gemini, Mistral AI) — Anthropic, OpenAI, and xAI are deliberately excluded from v1 (no free tier, and no viable way to let a visitor cover their own cost — see the closed "Decide how visitors access premium Providers" ticket). New Providers can join the Panel without redesigning how a FactCheck works.
 _Avoid_: Model, vendor, engine
 
 **Opinion**:
-One Provider's assessment of a Post: its Verdict plus the secondary metrics (tone, reading level, grammar, etc.) and reasoning, produced for a specific FactCheck by following the Rubric.
+One Provider's assessment of a Post: its Verdict, its Tone, and its reasoning (a short explanation plus one or more Supporting Quotes), produced for a specific FactCheck by following the Rubric. Reading level and grammar are computed by the site itself, not judged by any Provider, so they are not part of an Opinion.
 _Avoid_: Result, response, rating
 
 **Verdict**:
-The truthfulness/accuracy judgment itself — the primary question this system answers. A Verdict belongs to an Opinion (one Provider's judgment). A FactCheck never blends its Opinions' Verdicts into one combined number: all Providers' Verdicts are shown side by side, so no single AI's judgment stands in for the others.
-_Avoid_: Score (Score is reserved for the secondary numeric metrics), rating
+The truthfulness/accuracy judgment itself — the primary question this system answers. Represented as one of six labels (`True / Mostly True / Mixed / Mostly False / False / Unverifiable`) paired with a continuous 0–100 truthfulness-intensity number — the intensity behind the label, not the Provider's self-reported confidence in its own judgment — null when the label is `Unverifiable`. A Verdict belongs to an Opinion (one Provider's judgment). A FactCheck never blends its Opinions' Verdicts into one combined number: all Providers' Verdicts are shown side by side, so no single AI's judgment stands in for the others. See the closed "Design the shared Rubric all Providers use to form an Opinion" ticket (#6).
+_Avoid_: Confidence (a different, not-yet-modeled concept — a Provider's certainty in its own Verdict, distinct from the truthfulness-intensity number), Score, rating
+
+**Tone**:
+A Provider's categorical judgment of a Post's rhetorical delivery — one of `neutral / persuasive / emotional / inflammatory / satirical-or-sarcastic` — part of an Opinion, produced by following the Rubric. Distinct from bias/political-framing labeling, which was considered and ruled out of scope for this effort (see Out of scope).
+_Avoid_: Sentiment, mood, bias (a related but separate, out-of-scope concept)
+
+**Supporting Quote**:
+A verbatim span from a Post's Tombstone text, required as part of an Opinion's reasoning: every Verdict other than `Unverifiable` must be backed by at least one Supporting Quote that is an exact substring of the Tombstone text. Self-citation to the source text — no Provider has access to external sources, since none is given live web search or grounding (see Rubric).
+_Avoid_: Citation (implies an external source; none exist here), evidence
 
 **Rubric**:
-The shared set of instructions every Provider is given to form an Opinion, so Opinions stay comparable across Providers instead of each one grading on its own scale. Exactly one Rubric is in force at a time; how it's authored and versioned is still open.
+The shared set of instructions every Provider is given to form an Opinion, so Opinions stay comparable across Providers instead of each one grading on its own scale. Fixes the Verdict/Tone/reasoning schema each Provider must return via its own structured-output mechanism, and forbids any Provider from using live web search or grounding — every Opinion is formed from the Provider's training knowledge plus the pasted Tombstone text alone. Authored as a version-controlled file in this repo, changed via normal PR/code review — no admin UI or DB-editable version for v1. Exactly one Rubric is in force at a time; every Opinion records which version produced it, so historical FactChecks stay interpretable if the Rubric changes later. See the closed "Design the shared Rubric all Providers use to form an Opinion" ticket (#6).
 _Avoid_: Prompt (Prompt is the implementation detail; Rubric is the durable domain concept the prompt encodes)
 
 **FactCheck**:
@@ -61,6 +69,4 @@ _Avoid_: Reputation, credibility score
 
 ## Open questions
 
-- **How is the Rubric authored/versioned?** Needs a decision ticket.
-- **How does TrustScore aggregate individual Opinions into one standing, and what does the Author index that supports it look like?** Weighting, decay over time, minimum sample size before it's meaningful; the index's schema and how it stays consistent with the Cache. Needs a decision ticket, blocked on the Rubric ticket settling how a Verdict is represented (categorical vs. numeric, etc.).
-- **What identity does an Author resolve to when a Platform's Embed doesn't expose a stable ID?** Confirmed available from X's oEmbed only as a handle-based profile URL, not a stable numeric ID; unconfirmed for Truth Social. Needs a research ticket.
+- **How does TrustScore aggregate individual Opinions into one standing, and what does the Author index that supports it look like?** Weighting, decay over time, minimum sample size before it's meaningful; the index's schema, keyed on Platform + handle now that identity is settled, and how it stays consistent with the Cache. Verdict representation is now settled (categorical label + nullable 0–100 truthfulness intensity — see Verdict), so this is unblocked. Needs a decision ticket.
